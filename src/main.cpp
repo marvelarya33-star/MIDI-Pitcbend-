@@ -50,18 +50,16 @@ const bool POT_INVERT = false;
 const int POT_RAW_HYSTERESIS = 8;
 
 // PITCH SETTINGS (PB1)
-// Jika posisi standby fisik sedikit ke atas/bawah dari titik tengah mekanik:
-// - PITCH_CENTER_OFFSET: geser titik tengah secara manual (-150 .. +150) jika perlu
-// - PITCH_DEAD_ZONE: zona mati di sekitar titik tengah standby
 const int PITCH_CENTER_OFFSET = 0;
-const int PITCH_DEAD_ZONE = 95;
+const int PITCH_DEAD_ZONE = 45;
 const int PITCH_THRESHOLD = 48;
 
 // MODULATION SETTINGS (PB0)
-// Jika modulation ikut aktif sedikit saat standby ke atas, naikkan MOD_DEAD_ZONE
+// Diperkecil agar gerakan tuas terasa penuh (0..127)
+// dan tetap meredam jitter tanpa kedip
 const int MOD_CENTER_OFFSET = 0;
-const int MOD_DEAD_ZONE = 110;
-const int MOD_THRESHOLD = 2;
+const int MOD_DEAD_ZONE = 20;
+const int MOD_THRESHOLD = 3;
 
 // ==================================================
 // GLOBAL STATUS
@@ -77,6 +75,9 @@ bool panelToggleState[8][8] = {};
 float filteredPot = 0.0f;
 int lastStablePotRaw = -1000;
 int lastPotValue = -1;
+
+float filteredJoyX = 2048.0f;
+float filteredJoyY = 2048.0f;
 
 int joyCenter = 2048;
 int modCenter = 2048;
@@ -158,7 +159,7 @@ int readAnalogAverage(uint32_t pin, uint8_t samples = 16) {
 
 void setupPitchBend() {
     pinMode(JOY_X, INPUT_ANALOG);
-    delay(20); // Tunggu tegangan analog stabil saat baru menyala
+    delay(20);
 
     long total = 0;
     for (int i = 0; i < 150; i++) {
@@ -167,12 +168,13 @@ void setupPitchBend() {
     }
 
     joyCenter = constrain((int)(total / 150) + PITCH_CENTER_OFFSET, 100, 3995);
+    filteredJoyX = (float)joyCenter;
     lastPitchBend = -1;
 }
 
 void setupModulation() {
     pinMode(JOY_Y, INPUT_ANALOG);
-    delay(20); // Tunggu tegangan analog stabil saat baru menyala
+    delay(20);
 
     long total = 0;
     for (int i = 0; i < 150; i++) {
@@ -181,6 +183,7 @@ void setupModulation() {
     }
 
     modCenter = constrain((int)(total / 150) + MOD_CENTER_OFFSET, 100, 3995);
+    filteredJoyY = (float)modCenter;
     lastModValue = -1;
 }
 
@@ -189,7 +192,10 @@ void setupModulation() {
 // ==================================================
 
 void scanPitchBend() {
-    int joyX = constrain(readAnalogAverage(JOY_X, 8), 0, 4095);
+    int rawX = constrain(readAnalogAverage(JOY_X, 8), 0, 4095);
+    filteredJoyX += ((float)rawX - filteredJoyX) * 0.35f;
+    int joyX = constrain((int)(filteredJoyX + 0.5f), 0, 4095);
+
     int difference = joyX - joyCenter;
     int bendValue;
 
@@ -218,7 +224,10 @@ void scanPitchBend() {
 // ==================================================
 
 void scanModulation() {
-    int joyY = constrain(readAnalogAverage(JOY_Y, 8), 0, 4095);
+    int rawY = constrain(readAnalogAverage(JOY_Y, 12), 0, 4095);
+    filteredJoyY += ((float)rawY - filteredJoyY) * 0.30f;
+    int joyY = constrain((int)(filteredJoyY + 0.5f), 0, 4095);
+
     int difference = joyY - modCenter;
     int modValue = 0;
 
@@ -230,8 +239,15 @@ void scanModulation() {
 
     modValue = constrain(modValue, 0, 127);
 
-    if (lastModValue < 0 ||
-        abs(modValue - lastModValue) >= MOD_THRESHOLD) {
+    // Kunci nilai ke 0 saat berada di dalam zona standby agar tidak jitter
+    if (modValue == 0 && lastModValue != 0) {
+        sendControlChange(MODULATION_CC, 0);
+        lastModValue = 0;
+        return;
+    }
+
+    if (modValue > 0 &&
+        (lastModValue < 0 || abs(modValue - lastModValue) >= MOD_THRESHOLD)) {
 
         sendControlChange(MODULATION_CC, (uint8_t)modValue);
         lastModValue = modValue;
@@ -290,7 +306,7 @@ void setupMatrix() {
 }
 
 // ==================================================
-// MATRIX SCAN (TOMBOL & TUTS SAMA PERSIS SEPERTI KODE ASLI)
+// MATRIX SCAN
 // ==================================================
 
 void scanMatrices() {
@@ -320,7 +336,7 @@ void scanMatrices() {
                 }
             }
 
-            // 2. PANEL MATRIX - TOGGLE CC (ASLI: FIRST_PANEL_CC + buttonIndex)
+            // 2. PANEL MATRIX - TOGGLE CC
             bool pPressed = (digitalRead(panelColPins[c]) == LOW);
 
             if (pPressed == panelState[r][c]) {
