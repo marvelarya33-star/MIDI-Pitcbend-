@@ -37,9 +37,10 @@ const uint32_t JOY_X = PB1;  // PITCH BEND
 const uint32_t JOY_Y = PB0;  // MODULATION
 
 // MIDI SETTINGS
-const uint8_t MIDI_CHANNEL = 0;      // 0..15 (Channel 1..16)
+const uint8_t MIDI_CHANNEL = 0;
 const uint8_t VELOCITY = 100;
-const uint8_t FIRST_KEY_NOTE = 36;   // C2
+const uint8_t FIRST_KEY_NOTE = 36;
+const uint8_t FIRST_PANEL_CC = 20;
 const uint8_t VOLUME_CC = 7;
 const uint8_t MODULATION_CC = 1;
 const uint8_t DEBOUNCE_LIMIT = 5;
@@ -48,28 +49,19 @@ const uint32_t USB_WAIT_TIMEOUT_MS = 3000;
 const bool POT_INVERT = false;
 const int POT_RAW_HYSTERESIS = 8;
 
-// PITCH SETTINGS
-const int PITCH_DEAD_ZONE = 60;
+// PITCH SETTINGS (PB1)
+// Jika posisi standby fisik sedikit ke atas/bawah dari titik tengah mekanik:
+// - PITCH_CENTER_OFFSET: geser titik tengah secara manual (-150 .. +150) jika perlu
+// - PITCH_DEAD_ZONE: zona mati di sekitar titik tengah standby
+const int PITCH_CENTER_OFFSET = 0;
+const int PITCH_DEAD_ZONE = 95;
 const int PITCH_THRESHOLD = 48;
 
-// MODULATION SETTINGS
-const int MOD_DEAD_ZONE = 65;
+// MODULATION SETTINGS (PB0)
+// Jika modulation ikut aktif sedikit saat standby ke atas, naikkan MOD_DEAD_ZONE
+const int MOD_CENTER_OFFSET = 0;
+const int MOD_DEAD_ZONE = 110;
 const int MOD_THRESHOLD = 2;
-
-// ==================================================
-// PETA MIDI CC TOMBOL PANEL (8x8)
-// Isi dengan nomor CC 0..127 sesuai kebutuhan Anda.
-// ==================================================
-const uint8_t panelCCMap[8][8] = {
-    { 20, 21, 22, 23, 24, 25, 26, 27 },
-    { 28, 29, 30, 31, 102, 103, 104, 105 },
-    { 106, 107, 108, 109, 110, 111, 112, 113 },
-    { 114, 115, 116, 117, 118, 119, 80, 81 },
-    { 82, 83, 85, 86, 87, 88, 89, 90 },
-    { 20, 21, 22, 23, 24, 25, 26, 27 },
-    { 28, 29, 30, 31, 102, 103, 104, 105 },
-    { 106, 107, 108, 109, 110, 111, 112, 113 }
-};
 
 // ==================================================
 // GLOBAL STATUS
@@ -103,10 +95,7 @@ void sendNoteOn(uint8_t note) {
     if (note > 127) return;
 
     midiEventPacket_t packet = {
-        0x09,
-        (uint8_t)(0x90 | (MIDI_CHANNEL & 0x0F)),
-        note,
-        (uint8_t)constrain(VELOCITY, (uint8_t)1, (uint8_t)127)
+        0x09, (uint8_t)(0x90 | (MIDI_CHANNEL & 0x0F)), note, VELOCITY
     };
 
     MidiUSB.sendMIDI(packet);
@@ -117,10 +106,7 @@ void sendNoteOff(uint8_t note) {
     if (note > 127) return;
 
     midiEventPacket_t packet = {
-        0x08,
-        (uint8_t)(0x80 | (MIDI_CHANNEL & 0x0F)),
-        note,
-        0
+        0x08, (uint8_t)(0x80 | (MIDI_CHANNEL & 0x0F)), note, 0
     };
 
     MidiUSB.sendMIDI(packet);
@@ -148,10 +134,7 @@ void sendPitchBend(int value) {
     uint8_t msb = (value >> 7) & 0x7F;
 
     midiEventPacket_t packet = {
-        0x0E,
-        (uint8_t)(0xE0 | (MIDI_CHANNEL & 0x0F)),
-        lsb,
-        msb
+        0x0E, (uint8_t)(0xE0 | (MIDI_CHANNEL & 0x0F)), lsb, msb
     };
 
     MidiUSB.sendMIDI(packet);
@@ -175,29 +158,29 @@ int readAnalogAverage(uint32_t pin, uint8_t samples = 16) {
 
 void setupPitchBend() {
     pinMode(JOY_X, INPUT_ANALOG);
+    delay(20); // Tunggu tegangan analog stabil saat baru menyala
 
     long total = 0;
-
-    for (int i = 0; i < 100; i++) {
+    for (int i = 0; i < 150; i++) {
         total += analogRead(JOY_X);
         delay(2);
     }
 
-    joyCenter = (int)(total / 100);
+    joyCenter = constrain((int)(total / 150) + PITCH_CENTER_OFFSET, 100, 3995);
     lastPitchBend = -1;
 }
 
 void setupModulation() {
     pinMode(JOY_Y, INPUT_ANALOG);
+    delay(20); // Tunggu tegangan analog stabil saat baru menyala
 
     long total = 0;
-
-    for (int i = 0; i < 100; i++) {
+    for (int i = 0; i < 150; i++) {
         total += analogRead(JOY_Y);
         delay(2);
     }
 
-    modCenter = (int)(total / 100);
+    modCenter = constrain((int)(total / 150) + MOD_CENTER_OFFSET, 100, 3995);
     lastModValue = -1;
 }
 
@@ -206,7 +189,7 @@ void setupModulation() {
 // ==================================================
 
 void scanPitchBend() {
-    int joyX = constrain(analogRead(JOY_X), 0, 4095);
+    int joyX = constrain(readAnalogAverage(JOY_X, 8), 0, 4095);
     int difference = joyX - joyCenter;
     int bendValue;
 
@@ -239,6 +222,7 @@ void scanModulation() {
     int difference = joyY - modCenter;
     int modValue = 0;
 
+    // Posisi tengah/standby dan arah berlawanan = modulation 0
     if (difference > MOD_DEAD_ZONE) {
         int startPoint = min(4094, modCenter + MOD_DEAD_ZONE);
         modValue = map(joyY, startPoint, 4095, 0, 127);
@@ -292,7 +276,7 @@ void scanPotentiometer() {
 void setupMatrix() {
     RCC->APB2ENR |= RCC_APB2ENR_AFIOEN;
 
-    // Disable JTAG, preserve SWD (PB3, PB4, PA15 bebas dipakai)
+    // Disable JTAG, preserve SWD
     AFIO->MAPR = (AFIO->MAPR & ~(0x7UL << 24)) | (0x2UL << 24);
 
     for (uint8_t r = 0; r < 8; r++) {
@@ -306,7 +290,7 @@ void setupMatrix() {
 }
 
 // ==================================================
-// MATRIX SCAN
+// MATRIX SCAN (TOMBOL & TUTS SAMA PERSIS SEPERTI KODE ASLI)
 // ==================================================
 
 void scanMatrices() {
@@ -316,6 +300,7 @@ void scanMatrices() {
         delayMicroseconds(100);
 
         for (uint8_t c = 0; c < 8; c++) {
+
             // 1. KEY MATRIX - 61 KEYS
             uint8_t keyIndex = (r * 8) + c;
 
@@ -335,7 +320,7 @@ void scanMatrices() {
                 }
             }
 
-            // 2. PANEL MATRIX - TOGGLE CC
+            // 2. PANEL MATRIX - TOGGLE CC (ASLI: FIRST_PANEL_CC + buttonIndex)
             bool pPressed = (digitalRead(panelColPins[c]) == LOW);
 
             if (pPressed == panelState[r][c]) {
@@ -346,7 +331,9 @@ void scanMatrices() {
 
                 if (pPressed) {
                     panelToggleState[r][c] = !panelToggleState[r][c];
-                    uint8_t cc = panelCCMap[r][c];
+
+                    uint8_t buttonIndex = (r * 8) + c;
+                    uint8_t cc = FIRST_PANEL_CC + buttonIndex;
 
                     sendControlChange(
                         cc,
@@ -395,7 +382,10 @@ void setup() {
     lastStablePotRaw = initialPot;
     lastPotValue = -1;
 
+    // PITCH BEND PB1
     setupPitchBend();
+
+    // MODULATION PB0
     setupModulation();
 
     usbWasRunning = USB_Running();
